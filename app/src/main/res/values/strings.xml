@@ -1,0 +1,17 @@
+<resources>
+    <string name="app_name">Trustora</string>
+    <string name="app_subtitle">Service Agency Management</string>
+    <string name="offline_badge">100% Offline</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_orders">Orders</string>
+    <string name="nav_staff">Staff</string>
+    <string name="nav_clients">Clients</string>
+    <string name="nav_more">More</string>
+    <string name="status_now">NOW</string>
+    <string name="status_complete">COMPLETE</string>
+    <string name="status_cancelled">CANCELLED</string>
+    <string name="status_uncomplete">UNCOMPLETE</string>
+    <string name="reports_title">Reports &amp; Analytics</string>
+    <string name="backup_title">Data &amp; Backup</string>
+    <string name="settings_title">Agency Settings</string>
+</resources>
