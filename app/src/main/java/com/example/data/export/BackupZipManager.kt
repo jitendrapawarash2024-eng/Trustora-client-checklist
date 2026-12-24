@@ -46,7 +46,7 @@ object BackupZipManager {
         settings: List<AppSettingEntity>,
         nowMillis: Long = System.currentTimeMillis()
     ): ExportedFileInfo {
-        val dir = File(context.cacheDir, "exports").apply { mkdirs() }
+        val dir = FileShareHelper.getExportsDir(context)
         val fileName = buildBackupFileName(nowMillis)
         val file = File(dir, fileName)
         file.outputStream().use { out ->
@@ -54,10 +54,10 @@ object BackupZipManager {
         }
         return ExportedFileInfo(
             fileName = fileName,
-            displayPath = "Ready to save or share",
+            displayPath = "Backup Archive (.zip)",
             sizeBytes = file.length(),
             mimeType = MIME_ZIP,
-            createdAtMillis = nowMillis,
+            createdAtMillis = file.lastModified(),
             cacheFilePath = file.absolutePath
         )
     }
@@ -288,14 +288,15 @@ object BackupZipManager {
                 }
 
                 payloadBytes = foundPayload ?: fallbackJson
-                    ?: error("ZIP file does not contain a TRUSTORA JSON backup ($BACKUP_JSON_ENTRY).")
+                    ?: error("This ZIP file is not a TRUSTORA backup (missing $BACKUP_JSON_ENTRY). Please choose the ZIP file exported from 'Export Full Backup', not an Excel/PDF file.")
 
                 if (foundPayload == null && fallbackJson != null) {
                     warnings.add("Loaded fallback JSON file inside ZIP archive.")
                 }
 
                 if (foundManifest != null) {
-                    val manifestObj = JSONObject(String(foundManifest, Charsets.UTF_8))
+                    val manifestText = String(foundManifest, Charsets.UTF_8).removePrefix("\uFEFF").trim()
+                    val manifestObj = JSONObject(manifestText)
                     expectedChecksum = manifestObj.optString("checksumSha256").takeIf { it.isNotBlank() }
                 } else {
                     warnings.add("Manifest file missing; integrity checksum could not be verified.")
@@ -316,8 +317,10 @@ object BackupZipManager {
                 false
             }
 
-            val jsonText = String(payloadBytes, Charsets.UTF_8).trim()
-            require(jsonText.startsWith("{")) { "Backup content is not a valid JSON object." }
+            val jsonText = String(payloadBytes, Charsets.UTF_8).removePrefix("\uFEFF").trim()
+            require(jsonText.startsWith("{")) {
+                "Selected file is not a valid TRUSTORA backup (.zip or .json). PDF and Excel files cannot be used to restore data."
+            }
             val root = JSONObject(jsonText)
 
             val appId = root.optString("appId")

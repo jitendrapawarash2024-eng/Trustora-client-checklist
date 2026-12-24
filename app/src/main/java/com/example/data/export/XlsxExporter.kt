@@ -245,7 +245,7 @@ object XlsxExporter {
     }
 
     private fun writeToCache(context: Context, fileName: String, sheets: List<SheetData>): ExportedFileInfo {
-        val dir = File(context.cacheDir, "exports").apply { mkdirs() }
+        val dir = FileShareHelper.getExportsDir(context)
         val file = File(dir, fileName)
         file.outputStream().use { writeWorkbook(it, sheets) }
         return ExportedFileInfo(
@@ -253,7 +253,7 @@ object XlsxExporter {
             displayPath = "Excel Workbook (.xlsx)",
             sizeBytes = file.length(),
             mimeType = MIME_XLSX,
-            createdAtMillis = System.currentTimeMillis(),
+            createdAtMillis = file.lastModified(),
             cacheFilePath = file.absolutePath
         )
     }

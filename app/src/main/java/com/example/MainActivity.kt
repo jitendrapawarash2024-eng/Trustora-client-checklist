@@ -1,6 +1,8 @@
 package com.example
 
 import android.app.Application
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -8,6 +10,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.IntentCompat
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
@@ -112,17 +115,46 @@ class TrustoraViewModelFactory(
 }
 
 class MainActivity : ComponentActivity() {
+    private var activeViewModel: TrustoraViewModel? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val app = application as TrustoraApplication
         val factory = TrustoraViewModelFactory(app, app.repository)
+        val initialBackupUri = extractIncomingBackupUri(intent)
 
         setContent {
             TrustoraTheme {
                 val vm: TrustoraViewModel = viewModel(factory = factory)
+                LaunchedEffect(vm) {
+                    activeViewModel = vm
+                    if (initialBackupUri != null) {
+                        vm.queueIncomingBackupUri(initialBackupUri)
+                    }
+                }
                 TrustoraAppShell(viewModel = vm)
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        extractIncomingBackupUri(intent)?.let { uri ->
+            activeViewModel?.queueIncomingBackupUri(uri)
+        }
+    }
+
+    private fun extractIncomingBackupUri(intent: Intent?): Uri? {
+        if (intent == null) return null
+        return when (intent.action) {
+            Intent.ACTION_VIEW -> intent.data
+            Intent.ACTION_SEND -> {
+                IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+                    ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
+            }
+            else -> null
         }
     }
 }
@@ -137,8 +169,10 @@ fun TrustoraAppShell(viewModel: TrustoraViewModel) {
     val stats by viewModel.dashboardStats.collectAsStateWithLifecycle()
     val nowMillis by viewModel.currentTimeMillis.collectAsStateWithLifecycle()
     val exportState by viewModel.exportState.collectAsStateWithLifecycle()
+    val savedFiles by viewModel.savedFiles.collectAsStateWithLifecycle()
     val backupPreview by viewModel.backupPreview.collectAsStateWithLifecycle()
     val lastImportResult by viewModel.lastImportResult.collectAsStateWithLifecycle()
+    val pendingIncomingUri by viewModel.pendingIncomingImportUri.collectAsStateWithLifecycle()
 
     var currentTab by remember { mutableStateOf(MainTab.HOME) }
     var selectedOrderStatus by remember { mutableStateOf(OrderStatus.NOW) }
@@ -185,8 +219,27 @@ fun TrustoraAppShell(viewModel: TrustoraViewModel) {
         if (uri != null) viewModel.savePendingFileToUri(uri) else viewModel.clearPendingSave()
     }
 
+    val saveGenericLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("*/*")
+    ) { uri ->
+        if (uri != null) viewModel.savePendingFileToUri(uri) else viewModel.clearPendingSave()
+    }
+
+    LaunchedEffect(pendingIncomingUri) {
+        val uri = pendingIncomingUri ?: return@LaunchedEffect
+        subScreen = SubScreen.DataBackup
+        viewModel.inspectBackupUri(uri)
+        viewModel.consumeIncomingBackupUri()
+    }
+
     val openBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) viewModel.inspectBackupUri(uri)
+    }
+
+    val getContentBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
     ) { uri ->
         if (uri != null) viewModel.inspectBackupUri(uri)
     }
@@ -327,6 +380,7 @@ fun TrustoraAppShell(viewModel: TrustoraViewModel) {
                                 orderCount = orders.size,
                                 historyCount = orderHistory.size,
                                 exportState = exportState,
+                                savedFiles = savedFiles,
                                 backupPreview = backupPreview,
                                 lastImportResult = lastImportResult,
                                 onExportZipSave = {
@@ -341,15 +395,11 @@ fun TrustoraAppShell(viewModel: TrustoraViewModel) {
                                     viewModel.createAndHandleFullBackup(shareDirectly = true, preferWhatsApp = false)
                                 },
                                 onPickBackupFile = {
-                                    openBackupLauncher.launch(
-                                        arrayOf(
-                                            "application/zip",
-                                            "application/x-zip-compressed",
-                                            "application/json",
-                                            "application/octet-stream",
-                                            "*/*"
-                                        )
-                                    )
+                                    // Use universal */* filter so .zip/.json files from WhatsApp or Downloads are never greyed out
+                                    openBackupLauncher.launch(arrayOf("*/*"))
+                                },
+                                onBrowseBackupAlt = {
+                                    getContentBackupLauncher.launch("*/*")
                                 },
                                 onConfirmImport = { mode, updateNewer ->
                                     viewModel.confirmImport(mode, updateNewer)
@@ -371,6 +421,21 @@ fun TrustoraAppShell(viewModel: TrustoraViewModel) {
                                         savePdfLauncher.launch(exported.fileName)
                                     }
                                 },
+                                onRefreshSavedFiles = { viewModel.refreshSavedFiles() },
+                                onExportSavedFile = { file ->
+                                    viewModel.prepareSaveExistingFile(file) { ready ->
+                                        when {
+                                            ready.fileName.endsWith(".zip", ignoreCase = true) -> saveZipLauncher.launch(ready.fileName)
+                                            ready.fileName.endsWith(".xlsx", ignoreCase = true) -> saveXlsxLauncher.launch(ready.fileName)
+                                            ready.fileName.endsWith(".pdf", ignoreCase = true) -> savePdfLauncher.launch(ready.fileName)
+                                            else -> saveGenericLauncher.launch(ready.fileName)
+                                        }
+                                    }
+                                },
+                                onShareSavedFile = { file -> viewModel.shareExistingFile(file) },
+                                onOpenSavedFile = { file -> viewModel.openExistingFile(file) },
+                                onRestoreSavedFile = { file -> viewModel.inspectBackupFile(file) },
+                                onDeleteSavedFile = { file -> viewModel.deleteExistingFile(file) },
                                 onBack = { subScreen = SubScreen.None }
                             )
                         }

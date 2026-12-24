@@ -51,7 +51,7 @@ object PdfReportExporter {
         } else {
             "TRUSTORA_Report_${slug}_${DateUtils.formatFileTimestamp()}.pdf"
         }
-        val dir = File(context.cacheDir, "exports").apply { mkdirs() }
+        val dir = FileShareHelper.getExportsDir(context)
         val file = File(dir, fileName)
 
         val nativeOk = runCatching {

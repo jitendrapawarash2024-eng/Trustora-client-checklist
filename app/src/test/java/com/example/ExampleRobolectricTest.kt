@@ -242,6 +242,15 @@ class ExampleRobolectricTest {
         )
         assertTrue(slipResult.isFailure)
         assertFalse(slipResult.isSuccess)
+
+        // UTF-8 BOM standalone JSON backup must still import cleanly
+        val bomJson = "\uFEFF" + """{"appId":"TRUSTORA_SERVICE_AGENCY","backupVersion":1,"employees":[{"employeeId":"EMP-0099","name":"Test BOM","age":30,"gender":"Male","mobile":"9999999999"}],"clients":[],"orders":[]}"""
+        val bomResult = BackupZipManager.parseAndValidateBackup(
+            ByteArrayInputStream(bomJson.toByteArray(Charsets.UTF_8)),
+            "bom_backup.json"
+        )
+        assertTrue(bomResult.isSuccess)
+        assertEquals(1, bomResult.getOrThrow().employees.size)
     }
 
     @Test
@@ -269,5 +278,32 @@ class ExampleRobolectricTest {
         assertNotNull(repo2.getAllOrders().firstOrNull { it.orderId == ord.orderId })
         db2.close()
         context.deleteDatabase(dbName)
+    }
+
+    @Test
+    fun `saved app files list generated ZIP XLSX PDF and delete safely`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val exportsDir = com.example.data.export.FileShareHelper.getExportsDir(context)
+        val zipFile = File(exportsDir, "TRUSTORA_Backup_test_list.zip").apply { writeText("zip") }
+        val xlsxFile = File(exportsDir, "TRUSTORA_Orders_test_list.xlsx").apply { writeText("xlsx") }
+        val pdfFile = File(exportsDir, "TRUSTORA_Report_test_list.pdf").apply { writeText("pdf") }
+
+        val listed = com.example.data.export.FileShareHelper.listSavedFiles(context)
+        assertTrue(listed.any { it.fileName == zipFile.name })
+        assertTrue(listed.any { it.fileName == xlsxFile.name })
+        assertTrue(listed.any { it.fileName == pdfFile.name })
+
+        // Safe delete works inside app exports dir
+        assertTrue(com.example.data.export.FileShareHelper.deleteSavedFile(context, zipFile.absolutePath))
+        assertFalse(zipFile.exists())
+
+        // Safe delete rejects files outside app exports/backups dirs
+        val outsideFile = File(context.filesDir, "should_not_delete.txt").apply { writeText("keep") }
+        assertFalse(com.example.data.export.FileShareHelper.deleteSavedFile(context, outsideFile.absolutePath))
+        assertTrue(outsideFile.exists())
+
+        xlsxFile.delete()
+        pdfFile.delete()
+        outsideFile.delete()
     }
 }

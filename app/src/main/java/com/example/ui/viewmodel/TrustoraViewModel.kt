@@ -89,7 +89,14 @@ class TrustoraViewModel(
     private val _lastImportResult = MutableStateFlow<ImportResult?>(null)
     val lastImportResult: StateFlow<ImportResult?> = _lastImportResult.asStateFlow()
 
+    private val _savedFiles = MutableStateFlow<List<ExportedFileInfo>>(emptyList())
+    val savedFiles: StateFlow<List<ExportedFileInfo>> = _savedFiles.asStateFlow()
+
+    private val _pendingIncomingImportUri = MutableStateFlow<Uri?>(null)
+    val pendingIncomingImportUri: StateFlow<Uri?> = _pendingIncomingImportUri.asStateFlow()
+
     init {
+        refreshSavedFiles()
         // Immediate expiry check on startup + periodic live countdown & auto-expiry ticker
         viewModelScope.launch {
             checkAndExpireOrders(notify = false)
@@ -98,6 +105,15 @@ class TrustoraViewModel(
                 _currentTimeMillis.value = System.currentTimeMillis()
                 checkAndExpireOrders(notify = true)
             }
+        }
+    }
+
+    fun refreshSavedFiles() {
+        viewModelScope.launch {
+            val files = withContext(Dispatchers.IO) {
+                FileShareHelper.listSavedFiles(getApplication())
+            }
+            _savedFiles.value = files
         }
     }
 
@@ -314,6 +330,7 @@ class TrustoraViewModel(
             }
             result.onSuccess { exported ->
                 repository.recordBackupExport("ZIP + JSON", exported.createdAtMillis)
+                refreshSavedFiles()
                 _exportState.value = ExportState(
                     isWorking = false,
                     lastExportedFile = exported,
@@ -370,6 +387,7 @@ class TrustoraViewModel(
                 }
             }
             result.onSuccess { exported ->
+                refreshSavedFiles()
                 _exportState.value = ExportState(
                     isWorking = false,
                     lastExportedFile = exported,
@@ -416,6 +434,7 @@ class TrustoraViewModel(
                 }
             }
             result.onSuccess { exported ->
+                refreshSavedFiles()
                 _exportState.value = ExportState(
                     isWorking = false,
                     lastExportedFile = exported,
@@ -459,16 +478,86 @@ class TrustoraViewModel(
 
     fun shareLastExported(preferWhatsApp: Boolean = false) {
         val file = _exportState.value.lastExportedFile ?: return
+        shareExistingFile(file, preferWhatsApp)
+    }
+
+    fun prepareSaveExistingFile(file: ExportedFileInfo, onSaveReady: (ExportedFileInfo) -> Unit) {
+        _exportState.value = _exportState.value.copy(
+            lastExportedFile = file,
+            pendingSaveFile = file
+        )
+        onSaveReady(file)
+    }
+
+    fun shareExistingFile(file: ExportedFileInfo, preferWhatsApp: Boolean = false) {
+        val msg = if (file.fileName.endsWith(".zip", ignoreCase = true)) {
+            "TRUSTORA Backup ZIP (${file.fileName}). Open TRUSTORA -> Data & Backup -> Import Backup to restore."
+        } else null
         val ok = FileShareHelper.shareFile(
             context = getApplication(),
             exported = file,
             shareTitle = "Share ${file.fileName}",
+            messageText = msg,
             preferWhatsApp = preferWhatsApp
         )
         if (!ok) emitMessage("Could not share file.", isError = true)
     }
 
+    fun openExistingFile(file: ExportedFileInfo) {
+        val ok = FileShareHelper.openFile(getApplication(), file)
+        if (!ok) {
+            emitMessage("No app found to open this file type. Use Export / Save or Share.", isError = true)
+        }
+    }
+
+    fun deleteExistingFile(file: ExportedFileInfo) {
+        viewModelScope.launch {
+            val deleted = withContext(Dispatchers.IO) {
+                FileShareHelper.deleteSavedFile(getApplication(), file.cacheFilePath)
+            }
+            if (deleted) {
+                if (_exportState.value.lastExportedFile?.cacheFilePath == file.cacheFilePath) {
+                    _exportState.value = _exportState.value.copy(lastExportedFile = null)
+                }
+                if (_exportState.value.pendingSaveFile?.cacheFilePath == file.cacheFilePath) {
+                    _exportState.value = _exportState.value.copy(pendingSaveFile = null)
+                }
+                refreshSavedFiles()
+                emitMessage("Deleted ${file.fileName}.")
+            } else {
+                emitMessage("Could not delete ${file.fileName}.", isError = true)
+            }
+        }
+    }
+
     // --- Import Backup ---
+    fun queueIncomingBackupUri(uri: Uri) {
+        _pendingIncomingImportUri.value = uri
+    }
+
+    fun consumeIncomingBackupUri() {
+        _pendingIncomingImportUri.value = null
+    }
+
+    fun inspectBackupFile(file: ExportedFileInfo) {
+        viewModelScope.launch {
+            _exportState.value = _exportState.value.copy(isWorking = true, label = "Validating backup file...")
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val f = java.io.File(file.cacheFilePath)
+                    require(f.exists()) { "Backup file no longer exists." }
+                    f.inputStream().use { BackupZipManager.parseAndValidateBackup(it, file.fileName).getOrThrow() }
+                }
+            }
+            _exportState.value = _exportState.value.copy(isWorking = false)
+            result.onSuccess { payload ->
+                _backupPreview.value = payload
+            }.onFailure { err ->
+                emitMessage("Invalid backup: ${err.message}", isError = true)
+            }
+        }
+    }
+
     fun inspectBackupUri(uri: Uri) {
         viewModelScope.launch {
             _exportState.value = _exportState.value.copy(isWorking = true, label = "Validating backup file...")
@@ -477,7 +566,7 @@ class TrustoraViewModel(
                     val ctx = getApplication<Application>()
                     val name = FileShareHelper.queryDisplayName(ctx, uri)
                     val stream = ctx.contentResolver.openInputStream(uri)
-                        ?: error("Unable to open the selected file.")
+                        ?: error("Unable to open the selected file. Try downloading it to your phone first and selecting again.")
                     stream.use { BackupZipManager.parseAndValidateBackup(it, name).getOrThrow() }
                 }
             }
@@ -530,6 +619,7 @@ class TrustoraViewModel(
             }
             _exportState.value = _exportState.value.copy(isWorking = false)
             _backupPreview.value = null
+            refreshSavedFiles()
             result.onSuccess { importResult ->
                 _lastImportResult.value = importResult
                 val totalAdded = importResult.employeesAdded + importResult.clientsAdded + importResult.ordersAdded

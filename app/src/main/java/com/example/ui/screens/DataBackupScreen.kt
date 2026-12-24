@@ -68,6 +68,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.export.FileShareHelper
 import com.example.data.model.AgencySettings
 import com.example.data.model.BackupPayload
+import com.example.data.model.ExportedFileInfo
 import com.example.data.model.ImportMode
 import com.example.data.model.ImportResult
 import com.example.data.model.ReportPeriod
@@ -86,17 +87,25 @@ fun DataBackupScreen(
     orderCount: Int,
     historyCount: Int,
     exportState: ExportState,
+    savedFiles: List<ExportedFileInfo>,
     backupPreview: BackupPayload?,
     lastImportResult: ImportResult?,
     onExportZipSave: () -> Unit,
     onShareZipWhatsApp: () -> Unit,
     onShareZipAny: () -> Unit,
     onPickBackupFile: () -> Unit,
+    onBrowseBackupAlt: () -> Unit,
     onConfirmImport: (ImportMode, Boolean) -> Unit,
     onDismissBackupPreview: () -> Unit,
     onDismissImportResult: () -> Unit,
     onExportXlsx: (XlsxExportKind, Boolean) -> Unit,
     onExportPdf: (ReportPeriod, Boolean, Boolean) -> Unit,
+    onRefreshSavedFiles: () -> Unit,
+    onExportSavedFile: (ExportedFileInfo) -> Unit,
+    onShareSavedFile: (ExportedFileInfo) -> Unit,
+    onOpenSavedFile: (ExportedFileInfo) -> Unit,
+    onRestoreSavedFile: (ExportedFileInfo) -> Unit,
+    onDeleteSavedFile: (ExportedFileInfo) -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -272,12 +281,52 @@ fun DataBackupScreen(
                         Text("Import Backup (.zip or .json)")
                     }
 
-                    Text(
-                        text = "Tip: Download the backup ZIP sent via WhatsApp to your phone, then tap Import Backup. You will preview & verify it before choosing Merge or Replace All.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    OutlinedButton(
+                        onClick = onBrowseBackupAlt,
+                        enabled = !exportState.isWorking,
+                        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("browse_backup_alt_btn"),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(Icons.Outlined.FolderZip, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Browse via File Manager / WhatsApp")
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = semantic.now.container.copy(alpha = 0.55f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Text(
+                                text = "Phone 1 → Phone 2 Transfer Steps",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = semantic.now.onContainer
+                            )
+                            Text(
+                                text = "1. On old phone: Tap 'Share Backup ZIP via WhatsApp'.\n2. On new phone: Tap the received ZIP in WhatsApp and choose 'Open with Trustora' (or share it to Trustora).\n3. Choose Merge (no duplicates) or Replace All.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = semantic.now.onContainer.copy(alpha = 0.9f)
+                            )
+                        }
+                    }
                 }
+            }
+
+            // All Generated App Files — Export to Phone, Share, Open, Restore, Delete
+            item {
+                SavedAppFilesCard(
+                    savedFiles = savedFiles,
+                    onRefresh = onRefreshSavedFiles,
+                    onExportSave = onExportSavedFile,
+                    onShare = onShareSavedFile,
+                    onOpen = onOpenSavedFile,
+                    onRestore = onRestoreSavedFile,
+                    onDelete = onDeleteSavedFile
+                )
             }
 
             // Excel (.xlsx) Export Section
